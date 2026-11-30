@@ -13,6 +13,19 @@ option(
     description: 'Enable embedded video playback with libmpv',
 )
 
+option(
+    'faces',
+    type: 'feature',
+    value: 'auto',
+    description: 'Enable face recognition (People view) with ONNX Runtime',
+)
+option(
+    'face_models',
+    type: 'boolean',
+    value: true,
+    description: 'Download and install face recognition models at build time',
+)
+
 # format support
 option(
     'exr',

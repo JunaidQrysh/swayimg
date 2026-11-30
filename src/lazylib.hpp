@@ -77,4 +77,10 @@ bool mpv();
  */
 bool ffmpeg();
 
+/**
+ * Load ONNX Runtime.
+ * @return false if ONNX Runtime is not available
+ */
+bool onnx();
+
 } // namespace Lazy

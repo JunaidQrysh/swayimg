@@ -111,6 +111,14 @@ if gpu_found and get_option('mpv').allowed()
     endif
 endif
 
+# face recognition
+onnx = dependency('libonnxruntime', required: get_option('faces'))
+faces_found = onnx.found()
+if faces_found
+    # headers only: library is loaded on demand (see src/lazylib.hpp)
+    onnx = onnx.partial_dependency(compile_args: true, includes: true)
+endif
+
 # DRM support
 drm = dependency('libdrm', required: get_option('drm'))
 
@@ -207,6 +215,7 @@ conf.set('HAVE_COMPOSITOR', wlcln.found() and get_option('compositor').allowed()
 conf.set('HAVE_WAYLAND', wlcln.found())
 conf.set('HAVE_GPU', gpu_found)
 conf.set('HAVE_LIBMPV', mpv_found)
+conf.set('HAVE_FACES', faces_found)
 conf.set('HAVE_DRM', drm.found())
 conf.set('HAVE_INOTIFY', cc.has_header('sys/inotify.h', dependencies: inotify))
 conf.set('HAVE_LIBEXIV2', exiv.found())
@@ -228,6 +237,9 @@ conf.set('HAVE_VIDEO', video.found())
 conf.set('HAVE_HWDECODE', hwdecode_found)
 conf.set('HAVE_SDBUS', sdbus.found())
 conf.set_quoted('APP_VERSION', version)
+face_models_dir = get_option('datadir') / 'swayimg' / 'models'
+conf.set_quoted('FACE_MODELS_DIR', get_option('prefix') / face_models_dir)
+conf.set_quoted('FACE_MODELS_BUILD_DIR', meson.current_build_dir())
 configure_file(output: 'buildconf.hpp', configuration: conf)
 
 # doc generator
@@ -255,6 +267,30 @@ if python3.found()
         output: output,
         command: [python3, extra_dir / 'lua2md.py', input],
         capture: true,
+    )
+endif
+
+# face recognition models: downloaded and converted at build time
+if faces_found and get_option('face_models')
+    fetch_python = find_program('python3', native: true)
+    custom_target(
+        'face_models',
+        build_by_default: true,
+        depend_files: [
+            meson.global_source_root() / 'extra' / 'fetch_face_models.py',
+            meson.global_source_root() / 'extra' / 'yolov5face_dynamic.py',
+        ],
+        output: ['yolov5s-face.onnx', 'w600k_r50.onnx'],
+        command: [
+            fetch_python,
+            '-I',
+            meson.global_source_root() / 'extra' / 'fetch_face_models.py',
+            '@OUTDIR@',
+            meson.current_build_dir() / 'face-models-work',
+        ],
+        console: true,
+        install: true,
+        install_dir: face_models_dir,
     )
 endif
 
@@ -376,6 +412,7 @@ sources = [
     'src/library.cpp',
     'src/luabinding.cpp',
     'src/luaengine.cpp',
+    'src/people.cpp',
     'src/pixmap.cpp',
     'src/render.cpp',
     'src/resources.cpp',
@@ -459,6 +496,9 @@ endif
 if mpv_found
     sources += 'src/lazy_mpv.cpp'
 endif
+if faces_found
+    sources += ['src/faceengine.cpp', 'src/lazy_onnx.cpp']
+endif
 if hwdecode_found
     sources += 'src/hwdecode.cpp'
 endif
@@ -476,6 +516,7 @@ dependencies = [
     sdbus,
     wlcln,
     gpu_deps,
+    onnx,
     xkb,
     exiv,
     # image support

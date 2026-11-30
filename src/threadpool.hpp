@@ -26,7 +26,8 @@ public:
 
     /**
      * Constructor.
-     * @param threads max number of threads in pool
+     * @param max_threads max number of threads in pool (capped by the number
+     *                    of CPU threads), 0 for the default limit
      */
     ThreadPool(const size_t max_threads = 0);
 

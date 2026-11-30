@@ -9,6 +9,7 @@
 #include "gallery.hpp"
 #include "imagelist.hpp"
 #include "log.hpp"
+#include "people.hpp"
 #include "shapes.hpp"
 #include "videoplayer.hpp"
 
@@ -254,6 +255,18 @@ std::wstring to_wide(const std::string& text)
     return wide;
 }
 
+/** Convert wide string to UTF-8. */
+std::string to_utf8(const std::wstring& text)
+{
+    std::string out(text.size() * MB_CUR_MAX + 1, 0);
+    const size_t len = std::wcstombs(out.data(), text.c_str(), out.size());
+    if (len == static_cast<size_t>(-1)) {
+        return {};
+    }
+    out.resize(len);
+    return out;
+}
+
 /** Get text width in pixels. */
 size_t text_width(FontSet& font, const std::wstring& text)
 {
@@ -410,6 +423,14 @@ void Library::startup(StartupParams& params)
     load_sources();
     load_bad();
 
+    People& people = People::self();
+    people.on_change = [this] {
+        refresh_people();
+    };
+    people.on_message = [this](const std::string& message) {
+        toast(message);
+    };
+
     Application::self().add_fdpoll(toast_timer, [this] {
         toast_timer.reset(0, 0);
         Application::redraw(); // start hiding the notification
@@ -423,7 +444,7 @@ void Library::startup(StartupParams& params)
     };
     struct HighlightInit {
         Library& lib;
-        ~HighlightInit() { lib.hl_pos = lib.view == View::Photos ? 0.0 : 1.0; }
+        ~HighlightInit() { lib.hl_pos = lib.switcher_pos(); }
     } hl_init { *this };
 
     std::vector<std::filesystem::path>& sources = params.sources;
@@ -536,6 +557,9 @@ void Library::set_recursive(const std::filesystem::path& dir,
 
 bool Library::accepts(const std::filesystem::path& path) const
 {
+    if (view == View::People && cover_person.contains(path.string())) {
+        return true; // face thumbnails are shown with any media filter
+    }
     return is_media(path) && !is_bad(path) && filter_accepts(filter, path);
 }
 
@@ -946,7 +970,201 @@ void Library::back()
 {
     if (view == View::Album) {
         show_albums(album);
+    } else if (view == View::Person) {
+        show_people(person);
     }
+}
+
+void Library::show_people(const uint32_t select)
+{
+    People& people = People::self();
+    people.load();
+    editing = false;
+
+    cover_person.clear();
+    std::vector<std::filesystem::path> covers;
+    std::filesystem::path select_cover;
+    for (const People::Person* it : people.list(people_hidden)) {
+        const std::filesystem::path path = People::cover_path(*it);
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec)) {
+            continue; // cover is not made yet
+        }
+        covers.push_back(path);
+        cover_person.insert_or_assign(path.string(), it->id);
+        if (it->id == select) {
+            select_cover = path;
+        }
+    }
+
+    set_view(
+        View::People,
+        [covers](ImageList& il) {
+            if (!covers.empty()) {
+                il.add(covers);
+            }
+        },
+        select_cover, false);
+}
+
+void Library::open_person(const uint32_t id,
+                          const std::filesystem::path& select)
+{
+    People& people = People::self();
+    if (!people.find(id)) {
+        show_people();
+        return;
+    }
+    person = id;
+    editing = false;
+
+    std::vector<std::filesystem::path> photos;
+    for (const auto& path : people.photos(id)) {
+        if (accepts(path)) {
+            photos.push_back(path);
+        }
+    }
+    set_view(
+        View::Person,
+        [photos](ImageList& il) {
+            if (!photos.empty()) {
+                il.add(photos);
+            }
+        },
+        select, false);
+}
+
+void Library::refresh_people()
+{
+    Application& app = Application::self();
+    if (app.get_mode() != AppMode::Gallery) {
+        people_stale = true; // don't leave the viewer, reload on return
+        return;
+    }
+    people_stale = false;
+    if (view == View::People) {
+        uint32_t select = 0;
+        if (AppMode* mode = Application::self().current_mode()) {
+            const ImageEntryPtr current = mode->get_current();
+            if (current) {
+                const auto it = cover_person.find(current->path.string());
+                if (it != cover_person.end()) {
+                    select = it->second;
+                }
+            }
+        }
+        show_people(select);
+    } else if (view == View::Person) {
+        if (People::self().find(person)) {
+            std::filesystem::path select;
+            if (AppMode* mode = app.current_mode()) {
+                if (const ImageEntryPtr current = mode->get_current()) {
+                    select = current->path;
+                }
+            }
+            open_person(person, select);
+        } else {
+            show_people();
+        }
+    }
+}
+
+void Library::toggle_face_scan()
+{
+    People& people = People::self();
+    const People::State state = people.state();
+    if (state == People::State::Listing || state == People::State::Scanning) {
+        people.stop_scan();
+        Application::redraw();
+        return;
+    }
+    if (state != People::State::Idle) {
+        return;
+    }
+
+    // all albums: saved ones and folders inside scan folders
+    std::vector<People::Root> roots;
+    for (const Album& it : albums) {
+        roots.push_back({ .path = it.path, .recursive = it.recursive });
+    }
+    for (const auto& it : sources) {
+        roots.push_back({ .path = it, .recursive = true });
+    }
+    if (roots.empty()) {
+        toast("No albums to scan: add folders in Albums");
+        return;
+    }
+
+    const auto filter = [bad = bad_files](const std::filesystem::path& path) {
+        if (!is_media(path) || VideoPlayer::is_video(path)) {
+            return false;
+        }
+        const auto it = bad.find(path);
+        return it == bad.end() || it->second != file_stamp(path);
+    };
+    std::string error;
+    if (!people.start_scan(std::move(roots), filter, error)) {
+        toast(error);
+    }
+    Application::redraw();
+}
+
+std::vector<std::filesystem::path> Library::marked() const
+{
+    std::vector<std::filesystem::path> paths;
+    for (const ImageEntryPtr& entry : ImageList::self().get_all()) {
+        if (entry->mark) {
+            paths.push_back(entry->path);
+        }
+    }
+    return paths;
+}
+
+void Library::start_rename()
+{
+    const People::Person* it = People::self().find(person);
+    if (!it) {
+        return;
+    }
+    edit_text = to_wide(it->name);
+    editing = true;
+    Application::redraw();
+}
+
+void Library::commit_rename()
+{
+    editing = false;
+    People& people = People::self();
+    const std::string name = to_utf8(edit_text);
+    const People::Person* before = people.find(person);
+    if (!before || before->name == name) {
+        Application::redraw();
+        return;
+    }
+    const uint32_t id = people.rename(person, name);
+    if (id && id != person) {
+        toast(std::format("Merged with {}", name));
+        open_person(id);
+    } else {
+        person = id ? id : person;
+        Application::redraw();
+    }
+}
+
+double Library::switcher_pos() const
+{
+    switch (view) {
+        case View::Photos:
+        case View::None:
+            return 0.0;
+        case View::Albums:
+        case View::Album:
+            return 1.0;
+        case View::People:
+        case View::Person:
+            return 2.0;
+    }
+    return 0.0;
 }
 
 bool Library::add_album(const std::filesystem::path& dir)
@@ -1002,6 +1220,13 @@ const Library::Album* Library::find(const std::filesystem::path& dir) const
 
 bool Library::activate_entry(const ImageEntryPtr& entry)
 {
+    if (view == View::People && entry) {
+        const auto it = cover_person.find(entry->path.string());
+        if (it != cover_person.end()) {
+            open_person(it->second);
+        }
+        return true; // never open face thumbnails in the viewer
+    }
     if (view != View::Albums || !entry) {
         return false;
     }
@@ -1198,14 +1423,36 @@ void Library::prepare_view(const View new_view)
         menu_anim = 0;
     }
     view = new_view;
-    ImageList::self().set_comparator(
-        view == View::Albums ? album_comparator() : nullptr);
+    editing = false;
+    ImageList::Comparator comparator;
+    if (view == View::Albums) {
+        comparator = album_comparator();
+    } else if (view == View::People) {
+        // same order as in People::list(): named first, then by photos
+        comparator = [this](const ImageEntry& l, const ImageEntry& r) {
+            const auto key = [this](const ImageEntry& entry) {
+                const auto it = cover_person.find(entry.path.string());
+                const People::Person* p = it == cover_person.end()
+                    ? nullptr
+                    : People::self().find(it->second);
+                return p ? std::make_tuple(p->name.empty(), ~p->photos, p->id)
+                         : std::make_tuple(true, ~size_t {}, uint32_t {});
+            };
+            return key(l) < key(r);
+        };
+    }
+    ImageList::self().set_comparator(comparator);
 
     Gallery& gallery = Gallery::self();
     if (view == View::Albums) {
         gallery.tile_overlay = [this](Canvas& wnd, const ImageEntryPtr& entry,
                                       const Rectangle& tile, double opacity) {
             draw_caption(wnd, entry, tile, opacity);
+        };
+    } else if (view == View::People) {
+        gallery.tile_overlay = [this](Canvas& wnd, const ImageEntryPtr& entry,
+                                      const Rectangle& tile, double opacity) {
+            draw_person_caption(wnd, entry, tile, opacity);
         };
     } else {
         gallery.tile_overlay = nullptr;
@@ -1237,9 +1484,7 @@ void Library::update_margins()
         scale = ui->get_scale();
     }
 
-    const size_t top = (view == View::Album || view == View::Albums)
-        ? dp(HEADER_HEIGHT)
-        : 0;
+    const size_t top = view == View::Photos ? 0 : dp(HEADER_HEIGHT);
     const size_t bottom = dp(SWITCHER_HEIGHT + SWITCHER_BOTTOM * 2);
     if (top != margin_top || bottom != margin_bottom) {
         margin_top = top;
@@ -1249,7 +1494,9 @@ void Library::update_margins()
 
     // date sections in photo views
     const size_t section =
-        (view == View::Photos || view == View::Album) ? dp(SECTION_HEIGHT) : 0;
+        (view == View::Photos || view == View::Album || view == View::Person)
+        ? dp(SECTION_HEIGHT)
+        : 0;
     if (section != section_height) {
         section_height = section;
         Gallery& gallery = Gallery::self();
@@ -1302,17 +1549,44 @@ void Library::draw(Canvas& wnd, const double opacity)
     update_margins();
     prepare_fonts();
 
+    if (people_stale && opacity >= 1.0 &&
+        (view == View::People || view == View::Person) &&
+        Application::self().get_mode() == AppMode::Gallery) {
+        // changed while the viewer was open: reload after this frame
+        people_stale = false;
+        Application::self().add_event(AppEvent::Callback { [this] {
+            refresh_people();
+        } });
+    }
+
     if (view == View::Album) {
         draw_header(wnd, opacity);
     } else if (view == View::Albums) {
         draw_albums_header(wnd, opacity);
+    } else if (view == View::People) {
+        draw_people_header(wnd, opacity);
+    } else if (view == View::Person) {
+        draw_person_header(wnd, opacity);
     }
 
     // hint for empty views (not while the list is still loading)
     if (ImageList::self().size() == 0 && !ImageList::self().scanning() &&
         !(view == View::Albums && discovering)) {
         std::string hint;
-        if (filter != Filter::All && view != View::Albums) {
+        const People& people = People::self();
+        if (view == View::People) {
+            if (!People::supported()) {
+                hint = "Face recognition is not supported by this build";
+            } else if (people.state() != People::State::Idle) {
+                hint = "Looking for faces, people appear when the scan is done";
+            } else if (!people.scanned()) {
+                hint = "No faces yet: Scan faces to find people in your albums";
+            } else {
+                hint = people_hidden ? "No hidden people" : "No people found";
+            }
+        } else if (view == View::Person) {
+            hint = "No photos of this person";
+        } else if (filter != Filter::All && view != View::Albums) {
             hint = filter == Filter::Videos ? "No videos here"
                                             : "No photos here";
         } else if (view == View::Photos) {
@@ -1339,6 +1613,11 @@ void Library::draw(Canvas& wnd, const double opacity)
 
     // menu button: album order in Albums view, media filter otherwise
     const Rectangle switcher = draw_switcher(wnd, opacity);
+    if (view == View::People || view == View::Person) {
+        menu_rect = {};
+        update_hover();
+        return;
+    }
     const bool albums_view = view == View::Albums;
     const Rectangle button = albums_view
         ? draw_menu_button(wnd, switcher, Shapes::Icon::Sort,
@@ -1514,7 +1793,11 @@ Rectangle Library::draw_switcher(Canvas& wnd, const double opacity)
 {
     const Size wsz = wnd.size();
 
-    const std::wstring labels[2] = { L"Photos", L"Albums" };
+    std::vector<std::wstring> labels = { L"Photos", L"Albums" };
+    if (People::supported()) {
+        labels.emplace_back(L"People");
+    }
+    const size_t segments = labels.size();
     size_t seg_width = 0;
     for (const auto& label : labels) {
         seg_width = std::max(seg_width, text_width(*font_title, label));
@@ -1523,7 +1806,7 @@ Rectangle Library::draw_switcher(Canvas& wnd, const double opacity)
 
     const ssize_t inset = dp(SWITCHER_INSET);
     const size_t height = dp(SWITCHER_HEIGHT);
-    const size_t width = seg_width * 2 + inset * 2;
+    const size_t width = seg_width * segments + inset * 2;
     const Point pos {
         .x = static_cast<ssize_t>(wsz.width / 2) -
             static_cast<ssize_t>(width / 2),
@@ -1542,9 +1825,9 @@ Rectangle Library::draw_switcher(Canvas& wnd, const double opacity)
              fade(CLR_HIGHLIGHT, opacity));
 
     // labels
-    const double target = view == View::Photos ? 0.0 : 1.0;
+    const double target = switcher_pos();
     const ssize_t th = text_height(*font_title);
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < segments; ++i) {
         const ssize_t tw = text_width(*font_title, labels[i]);
         const ssize_t seg_x = pos.x + inset + i * seg_width;
         const Point tpos {
@@ -1566,12 +1849,20 @@ Rectangle Library::draw_switcher(Canvas& wnd, const double opacity)
                                     show_photos();
                                 }
                             } });
-        } else {
+        } else if (i == 1) {
             hits.push_back({ rect, [this] {
                                 if (view == View::Album) {
                                     back();
                                 } else if (view != View::Albums) {
                                     show_albums();
+                                }
+                            } });
+        } else {
+            hits.push_back({ rect, [this] {
+                                if (view == View::Person) {
+                                    back();
+                                } else if (view != View::People) {
+                                    show_people();
                                 }
                             } });
         }
@@ -1663,33 +1954,9 @@ void Library::draw_header(Canvas& wnd, const double opacity)
     const Size wsz = wnd.size();
     const size_t height = draw_header_bg(wnd, opacity);
 
-    // back icon
-    const size_t icon = dp(28);
-    if (chevron.width() != icon) {
-        chevron.create(Pixmap::GS, icon, icon);
-        const double thick = icon * 0.075;
-        for (size_t y = 0; y < icon; ++y) {
-            for (size_t x = 0; x < icon; ++x) {
-                const double px = x + 0.5;
-                const double py = y + 0.5;
-                const double d = std::min(
-                    segment_distance(px, py, icon * 0.62, icon * 0.2,
-                                     icon * 0.32, icon * 0.5),
-                    segment_distance(px, py, icon * 0.32, icon * 0.5,
-                                     icon * 0.62, icon * 0.8));
-                const double cov = std::clamp(thick + 0.5 - d, 0.0, 1.0);
-                *static_cast<uint8_t*>(chevron.ptr(x, y)) =
-                    static_cast<uint8_t>(cov * 255);
-            }
-        }
-    }
-    const ssize_t margin = dp(14);
-    const ssize_t icon_y = static_cast<ssize_t>(height / 2 - icon / 2);
-    wnd.mask(chevron, { margin, icon_y }, fade(CLR_TEXT, opacity));
-
     // buttons (right to left)
     const Album* saved = find(album);
-    ssize_t right = static_cast<ssize_t>(wsz.width) - margin;
+    ssize_t right = static_cast<ssize_t>(wsz.width) - dp(14);
     const ssize_t btn_y =
         static_cast<ssize_t>(height / 2) - dp(BUTTON_HEIGHT) / 2;
     const std::filesystem::path path = album;
@@ -1729,32 +1996,75 @@ void Library::draw_header(Canvas& wnd, const double opacity)
         right = rect.x - dp(10);
     }
 
-    // title and number of items
-    const ssize_t title_x = margin + static_cast<ssize_t>(icon) + dp(10);
     std::string name = album.filename().string();
     if (name.empty()) {
         name = album.string();
     }
-    const std::wstring count =
-        to_wide(std::format("{} items", ImageList::self().size()));
-    const ssize_t count_w = text_width(*font_small, count);
-    const ssize_t avail = right - title_x - count_w - dp(24);
-    const std::wstring title = fit_text(
-        *font_title, to_wide(name), static_cast<size_t>(std::max<ssize_t>(avail, 0)));
-    const ssize_t title_w = text_width(*font_title, title);
-    const ssize_t th = text_height(*font_title);
-    const ssize_t sh = text_height(*font_small);
-    const ssize_t title_y = static_cast<ssize_t>(height / 2) - th / 2;
-    draw_text(wnd, *font_title, title, { title_x, title_y },
-              fade(CLR_TEXT, opacity));
-    draw_text(wnd, *font_small, count,
-              { title_x + title_w + dp(12), title_y + th - sh },
-              fade(CLR_TEXT_DIM, opacity));
+    draw_back_title(wnd, name,
+                    std::format("{} items", ImageList::self().size()), right,
+                    false, opacity);
+}
+
+void Library::draw_back_title(Canvas& wnd, const std::string& title_text,
+                              const std::string& count_text,
+                              const ssize_t right, const bool dim_title,
+                              const double opacity)
+{
+    const size_t height = dp(HEADER_HEIGHT);
+
+    // back icon
+    const size_t icon = dp(28);
+    if (chevron.width() != icon) {
+        chevron.create(Pixmap::GS, icon, icon);
+        const double thick = icon * 0.075;
+        for (size_t y = 0; y < icon; ++y) {
+            for (size_t x = 0; x < icon; ++x) {
+                const double px = x + 0.5;
+                const double py = y + 0.5;
+                const double d = std::min(
+                    segment_distance(px, py, icon * 0.62, icon * 0.2,
+                                     icon * 0.32, icon * 0.5),
+                    segment_distance(px, py, icon * 0.32, icon * 0.5,
+                                     icon * 0.62, icon * 0.8));
+                const double cov = std::clamp(thick + 0.5 - d, 0.0, 1.0);
+                *static_cast<uint8_t*>(chevron.ptr(x, y)) =
+                    static_cast<uint8_t>(cov * 255);
+            }
+        }
+    }
+    const ssize_t margin = dp(14);
+    const ssize_t icon_y = static_cast<ssize_t>(height / 2 - icon / 2);
+    wnd.mask(chevron, { margin, icon_y }, fade(CLR_TEXT, opacity));
+    const ssize_t title_x = margin + static_cast<ssize_t>(icon) + dp(10);
+
+    ssize_t title_w = 0;
+    if (editing) {
+        draw_name_editor(wnd, title_x, right, opacity);
+    } else {
+        // title and number of items
+        const std::wstring count = to_wide(count_text);
+        const ssize_t count_w = text_width(*font_small, count);
+        const ssize_t avail = right - title_x - count_w - dp(24);
+        const std::wstring title =
+            fit_text(*font_title, to_wide(title_text),
+                     static_cast<size_t>(std::max<ssize_t>(avail, 0)));
+        title_w = text_width(*font_title, title);
+        const ssize_t th = text_height(*font_title);
+        const ssize_t sh = text_height(*font_small);
+        const ssize_t title_y = static_cast<ssize_t>(height / 2) - th / 2;
+        draw_text(wnd, *font_title, title, { title_x, title_y },
+                  fade(dim_title ? CLR_TEXT_DIM : CLR_TEXT, opacity));
+        draw_text(wnd, *font_small, count,
+                  { title_x + title_w + dp(12), title_y + th - sh },
+                  fade(CLR_TEXT_DIM, opacity));
+    }
 
     // back area: icon and title
-    const Rectangle back_rect { 0, 0,
-                                static_cast<size_t>(title_x + title_w + dp(8)),
-                                height };
+    const Rectangle back_rect {
+        0, 0,
+        static_cast<size_t>(editing ? title_x : title_x + title_w + dp(8)),
+        height
+    };
     if (hot(back_rect)) {
         const size_t bh = dp(BUTTON_HEIGHT) + dp(6);
         draw_hover(wnd,
@@ -1765,6 +2075,276 @@ void Library::draw_header(Canvas& wnd, const double opacity)
     hits.push_back({ back_rect, [this] {
                         back();
                     } });
+}
+
+void Library::draw_name_editor(Canvas& wnd, const ssize_t left,
+                               const ssize_t right, const double opacity)
+{
+    const size_t height = dp(HEADER_HEIGHT);
+    const size_t field_h = dp(BUTTON_HEIGHT) + dp(4);
+    const ssize_t max_w = std::max<ssize_t>(right - left - dp(12), dp(80));
+    const auto width = static_cast<size_t>(std::min<ssize_t>(max_w, dp(380)));
+    const Rectangle field { left, static_cast<ssize_t>(height / 2 - field_h / 2),
+                            width, field_h };
+    wnd.mask(pill({ field.width, field.height }), { field.x, field.y },
+             fade(CLR_BUTTON, opacity));
+
+    const ssize_t pad = dp(BUTTON_PAD);
+    const ssize_t th = text_height(*font_title);
+    const ssize_t text_y = field.y + static_cast<ssize_t>(field_h / 2) - th / 2;
+    const size_t avail = width > static_cast<size_t>(pad * 2 + dp(4))
+        ? width - pad * 2 - dp(4)
+        : 0;
+
+    // show the end of a long name
+    std::wstring text = edit_text;
+    while (!text.empty() && text_width(*font_title, text) > avail) {
+        text.erase(0, 1);
+    }
+    ssize_t cursor_x = field.x + pad;
+    if (text.empty()) {
+        draw_text(wnd, *font_title, L"Name", { field.x + pad, text_y },
+                  fade(CLR_TEXT_DIM, opacity));
+    } else {
+        draw_text(wnd, *font_title, text, { field.x + pad, text_y },
+                  fade(CLR_TEXT, opacity));
+        cursor_x += text_width(*font_title, text);
+    }
+    wnd.fill_blend({ cursor_x + dp(1), text_y - dp(2),
+                     static_cast<size_t>(std::max<ssize_t>(dp(2), 1)),
+                     static_cast<size_t>(th + dp(4)) },
+                   fade(CLR_ACCENT, opacity));
+    hits.push_back({ field, [] {} });
+}
+
+void Library::draw_people_header(Canvas& wnd, const double opacity)
+{
+    const Size wsz = wnd.size();
+    const size_t height = draw_header_bg(wnd, opacity);
+    const ssize_t margin = dp(18);
+    const ssize_t btn_y =
+        static_cast<ssize_t>(height / 2) - dp(BUTTON_HEIGHT) / 2;
+    ssize_t right = static_cast<ssize_t>(wsz.width) - dp(14);
+
+    People& people = People::self();
+    const People::State state = people.state();
+    const bool scanning =
+        state == People::State::Listing || state == People::State::Scanning;
+
+    // scan button
+    if (People::supported() &&
+        (state == People::State::Idle || scanning)) {
+        const char* label = "Scan faces";
+        if (scanning) {
+            label = people.stopping() ? "Stopping…" : "Stop scan";
+        }
+        const Rectangle rect =
+            draw_button(wnd, label, { right, btn_y }, !scanning, opacity);
+        hits.push_back({ rect, [this] {
+                            toggle_face_scan();
+                        } });
+        right = rect.x - dp(10);
+    }
+
+    // hidden persons
+    if (people_hidden || !people.list(true).empty()) {
+        const Rectangle rect = draw_button(
+            wnd, people_hidden ? "Showing hidden" : "Hidden", { right, btn_y },
+            people_hidden, opacity);
+        hits.push_back({ rect, [this] {
+                            people_hidden = !people_hidden;
+                            show_people();
+                        } });
+        right = rect.x - dp(10);
+    }
+
+    // merge marked persons
+    const std::vector<std::filesystem::path> selected = marked();
+    if (selected.size() >= 2) {
+        const Rectangle rect =
+            draw_button(wnd, std::format("Merge {}", selected.size()),
+                        { right, btn_y }, true, opacity);
+        hits.push_back({ rect, [this, selected] {
+                            std::vector<uint32_t> ids;
+                            for (const auto& path : selected) {
+                                const auto it =
+                                    cover_person.find(path.string());
+                                if (it != cover_person.end()) {
+                                    ids.push_back(it->second);
+                                }
+                            }
+                            // keep named person
+                            std::ranges::stable_partition(
+                                ids, [](const uint32_t id) {
+                                    const People::Person* p =
+                                        People::self().find(id);
+                                    return p && !p->name.empty();
+                                });
+                            const uint32_t id = People::self().merge(ids);
+                            toast(std::format("Merged {} people", ids.size()));
+                            show_people(id);
+                        } });
+        right = rect.x - dp(10);
+    }
+
+    // title and status
+    std::string status;
+    switch (state) {
+        case People::State::Idle: {
+            const size_t total = people.list(people_hidden).size();
+            status = std::format("{} {}", total, total == 1 ? "person" : "people");
+            break;
+        }
+        case People::State::Listing:
+            status = "Finding photos…";
+            break;
+        case People::State::Scanning: {
+            const auto [done, total] = people.progress();
+            status = total ? std::format("Scanning {} of {} photos ({}%)", done,
+                                         total, done * 100 / total)
+                           : std::string("Scanning…");
+            break;
+        }
+        case People::State::Grouping:
+            status = "Grouping faces…";
+            break;
+        case People::State::Covers:
+            status = "Preparing people…";
+            break;
+    }
+    const std::wstring title = L"People";
+    const ssize_t title_w = text_width(*font_title, title);
+    const std::wstring sub = fit_text(
+        *font_small, to_wide(status),
+        static_cast<size_t>(
+            std::max<ssize_t>(right - margin - title_w - dp(24), 0)));
+    const ssize_t th = text_height(*font_title);
+    const ssize_t sh = text_height(*font_small);
+    const ssize_t title_y = static_cast<ssize_t>(height / 2) - th / 2;
+    draw_text(wnd, *font_title, title, { margin, title_y },
+              fade(CLR_TEXT, opacity));
+    draw_text(wnd, *font_small, sub,
+              { margin + title_w + dp(12), title_y + th - sh },
+              fade(CLR_TEXT_DIM, opacity));
+}
+
+void Library::draw_person_header(Canvas& wnd, const double opacity)
+{
+    const Size wsz = wnd.size();
+    const size_t height = draw_header_bg(wnd, opacity);
+    const People::Person* it = People::self().find(person);
+    if (!it) {
+        return;
+    }
+    const uint32_t id = person;
+    ssize_t right = static_cast<ssize_t>(wsz.width) - dp(14);
+    const ssize_t btn_y =
+        static_cast<ssize_t>(height / 2) - dp(BUTTON_HEIGHT) / 2;
+
+    if (editing) {
+        Rectangle rect =
+            draw_button(wnd, "Save", { right, btn_y }, true, opacity);
+        hits.push_back({ rect, [this] {
+                            commit_rename();
+                        } });
+        right = rect.x - dp(10);
+        rect = draw_button(wnd, "Cancel", { right, btn_y }, false, opacity);
+        hits.push_back({ rect, [this] {
+                            editing = false;
+                        } });
+        right = rect.x - dp(10);
+    } else {
+        // remove marked photos from the person
+        const std::vector<std::filesystem::path> selected = marked();
+        if (!selected.empty()) {
+            const Rectangle rect = draw_button(
+                wnd,
+                std::format("Not this person ({})", selected.size()),
+                { right, btn_y }, false, opacity);
+            hits.push_back({ rect, [this, id, selected] {
+                                People::self().remove_photos(id, selected);
+                                toast(std::format(
+                                    "Removed {} {}", selected.size(),
+                                    selected.size() == 1 ? "photo"
+                                                         : "photos"));
+                                if (People::self().find(id)) {
+                                    open_person(id);
+                                } else {
+                                    show_people();
+                                }
+                            } });
+            right = rect.x - dp(10);
+        }
+
+        const bool hidden = it->hidden;
+        Rectangle rect = draw_button(wnd, hidden ? "Hidden" : "Hide",
+                                     { right, btn_y }, hidden, opacity);
+        hits.push_back({ rect, [this, id, hidden] {
+                            People::self().set_hidden(id, !hidden);
+                            toast(hidden ? "Shown in People"
+                                         : "Hidden from People");
+                        } });
+        right = rect.x - dp(10);
+
+        rect = draw_button(wnd, it->name.empty() ? "Add name" : "Rename",
+                           { right, btn_y }, it->name.empty(), opacity);
+        hits.push_back({ rect, [this] {
+                            start_rename();
+                        } });
+        right = rect.x - dp(10);
+    }
+
+    const size_t count = ImageList::self().size();
+    draw_back_title(wnd, it->name.empty() ? "Unnamed person" : it->name,
+                    std::format("{} {}", count, count == 1 ? "photo" : "photos"),
+                    right, it->name.empty(), opacity);
+}
+
+void Library::draw_person_caption(Canvas& wnd, const ImageEntryPtr& entry,
+                                  const Rectangle& tile, const double opacity)
+{
+    const auto it = cover_person.find(entry->path.string());
+    if (it == cover_person.end() || !font_title) {
+        return;
+    }
+    const People::Person* p = People::self().find(it->second);
+    if (!p || tile.height < static_cast<size_t>(dp(80)) ||
+        tile.width < static_cast<size_t>(dp(80))) {
+        return;
+    }
+
+    // gradient at the bottom for text readability
+    const size_t band = std::min<size_t>(tile.height / 2, dp(72));
+    constexpr size_t steps = 12;
+    for (size_t i = 0; i < steps; ++i) {
+        const size_t y0 = band * i / steps;
+        const size_t y1 = band * (i + 1) / steps;
+        const argb_t clr { static_cast<argb_t::channel>(0xc0 * (i + 1) / steps),
+                           0, 0, 0 };
+        wnd.fill_blend({ tile.x,
+                         tile.y + static_cast<ssize_t>(tile.height - band + y0),
+                         tile.width, y1 - y0 },
+                       fade(clr, opacity));
+    }
+
+    const ssize_t pad = dp(10);
+    const size_t max_w = tile.width > static_cast<size_t>(pad * 2)
+        ? tile.width - pad * 2
+        : 0;
+    const std::wstring title = fit_text(
+        *font_title, to_wide(p->name.empty() ? "Unnamed" : p->name), max_w);
+    const std::wstring sub = fit_text(
+        *font_small,
+        to_wide(std::format("{} {}", p->photos,
+                            p->photos == 1 ? "photo" : "photos")),
+        max_w);
+    const ssize_t th = text_height(*font_title);
+    const ssize_t sh = text_height(*font_small);
+    const ssize_t bottom = tile.y + static_cast<ssize_t>(tile.height) - pad;
+    draw_text(wnd, *font_small, sub, { tile.x + pad, bottom - sh },
+              fade(CLR_TEXT_DIM, opacity));
+    draw_text(wnd, *font_title, title, { tile.x + pad, bottom - sh - th },
+              fade(p->name.empty() ? CLR_TEXT_DIM : CLR_TEXT, opacity));
 }
 
 Rectangle Library::draw_button(Canvas& wnd, const std::string& text,
@@ -1926,7 +2506,7 @@ bool Library::animate(const double dt)
         in_progress = menu_anim != menu_target;
     }
 
-    const double target = view == View::Photos ? 0.0 : 1.0;
+    const double target = switcher_pos();
     if (hl_pos == target) {
         return in_progress;
     }
@@ -1976,8 +2556,7 @@ bool Library::handle_mbutton(const InputMouse::mouse_btn_t button,
     }
 
     // ignore clicks on header background
-    if ((view == View::Album || view == View::Albums) &&
-        pos.y < dp(HEADER_HEIGHT)) {
+    if (view != View::Photos && pos.y < dp(HEADER_HEIGHT)) {
         pressed_hit = true;
         return true;
     }
@@ -2181,12 +2760,45 @@ void Library::pointer_leave()
 
 bool Library::handle_key(const InputKeyboard& key)
 {
+    if (editing) {
+        switch (key.key) {
+            case XKB_KEY_Escape:
+                editing = false;
+                break;
+            case XKB_KEY_Return:
+            case XKB_KEY_KP_Enter:
+                commit_rename();
+                break;
+            case XKB_KEY_BackSpace:
+                if (key.mods & KEYMOD_CTRL) {
+                    edit_text.clear();
+                } else if (!edit_text.empty()) {
+                    edit_text.pop_back();
+                }
+                break;
+            default:
+                if (!(key.mods & (KEYMOD_CTRL | KEYMOD_ALT))) {
+                    xkb_keysym_t sym = key.key;
+                    if (key.mods & KEYMOD_SHIFT) {
+                        sym = xkb_keysym_to_upper(sym);
+                    }
+                    const uint32_t ch = xkb_keysym_to_utf32(sym);
+                    if (ch >= 0x20 && ch != 0x7f && edit_text.size() < 64) {
+                        edit_text += static_cast<wchar_t>(ch);
+                    }
+                }
+                break;
+        }
+        Application::redraw();
+        return true; // all keys go to the editor
+    }
     if (menu_open && key.key == XKB_KEY_Escape) {
         menu_open = false;
         Application::redraw();
         return true;
     }
-    if (view == View::Album && key.mods == KEYMOD_NONE &&
+    if ((view == View::Album || view == View::Person) &&
+        key.mods == KEYMOD_NONE &&
         (key.key == XKB_KEY_Escape || key.key == XKB_KEY_BackSpace)) {
         back();
         return true;

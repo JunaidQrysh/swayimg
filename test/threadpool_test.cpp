@@ -9,6 +9,7 @@
 #include <chrono>
 #include <set>
 #include <stdexcept>
+#include <thread>
 
 TEST(ThreadPoolTest, Size)
 {
@@ -20,6 +21,12 @@ TEST(ThreadPoolTest, Size)
         const ThreadPool tp(8);
         EXPECT_GE(tp.size(), 1UL);
         EXPECT_LE(tp.size(), 8UL);
+    }
+    {
+        // more than the default limit: capped by the number of CPU threads
+        const size_t cpus = std::max(1U, std::thread::hardware_concurrency());
+        const ThreadPool tp(64);
+        EXPECT_EQ(tp.size(), std::min<size_t>(cpus, 64));
     }
 }
 

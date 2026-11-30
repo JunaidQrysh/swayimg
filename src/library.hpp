@@ -41,6 +41,8 @@ public:
         Photos, ///< All photos from albums shown in Photos
         Albums, ///< Grid of albums
         Album,  ///< Single album
+        People, ///< Grid of persons
+        Person, ///< Photos of a single person
     };
 
     /** Media type filter for Photos and Album views. */
@@ -184,7 +186,26 @@ public:
     void open_album(const std::filesystem::path& dir);
 
     /**
-     * Go back from album to albums grid.
+     * Show People view.
+     * @param select person to select in the grid
+     */
+    void show_people(const uint32_t select = 0);
+
+    /**
+     * Show photos of the person.
+     * @param id person id
+     * @param select photo to select
+     */
+    void open_person(const uint32_t id,
+                     const std::filesystem::path& select = {});
+
+    /**
+     * Start/stop scanning library photos for faces.
+     */
+    void toggle_face_scan();
+
+    /**
+     * Go back from album to albums grid, from person to people grid.
      */
     void back();
 
@@ -436,6 +457,56 @@ private:
     /** Draw header of the albums grid view. */
     void draw_albums_header(Canvas& wnd, const double opacity);
 
+    /** Draw header of the People view. */
+    void draw_people_header(Canvas& wnd, const double opacity);
+
+    /** Draw header of the Person view. */
+    void draw_person_header(Canvas& wnd, const double opacity);
+
+    /**
+     * Draw back icon and title of the album/person header.
+     * @param title title text
+     * @param count secondary text after the title
+     * @param right right edge of the free space
+     * @param dim_title true to draw title as a placeholder
+     */
+    void draw_back_title(Canvas& wnd, const std::string& title,
+                         const std::string& count, const ssize_t right,
+                         const bool dim_title, const double opacity);
+
+    /**
+     * Draw person name editor in the header.
+     * @param left left edge
+     * @param right right edge of the free space
+     */
+    void draw_name_editor(Canvas& wnd, const ssize_t left, const ssize_t right,
+                          const double opacity);
+
+    /** Draw caption on person tile in the People view. */
+    void draw_person_caption(Canvas& wnd, const ImageEntryPtr& entry,
+                             const Rectangle& tile, const double opacity);
+
+    /**
+     * Get marked entries of the current list.
+     * @return paths of marked entries
+     */
+    [[nodiscard]] std::vector<std::filesystem::path> marked() const;
+
+    /** Start editing name of the current person. */
+    void start_rename();
+
+    /** Finish editing name of the current person. */
+    void commit_rename();
+
+    /**
+     * Get switcher position of the view.
+     * @return segment index
+     */
+    [[nodiscard]] double switcher_pos() const;
+
+    /** Refresh People/Person view after changes. */
+    void refresh_people();
+
     /**
      * Draw header background.
      * @return header height
@@ -513,6 +584,13 @@ private:
         album_info;                       ///< Albums scan results
     std::vector<std::filesystem::path>
         sources;                          ///< Folders to search for albums
+    uint32_t person = 0;                  ///< Person shown in Person view
+    std::unordered_map<std::string, uint32_t>
+        cover_person;                     ///< Cover image to person map
+    bool people_hidden = false;           ///< Show hidden persons
+    bool people_stale = false;            ///< People changed in viewer mode
+    bool editing = false;                 ///< Person name is being edited
+    std::wstring edit_text;               ///< Edited name
     Discovered discovered;                ///< Albums found in scan folders
     bool discovering = false;             ///< Scan folders search in progress
     bool rediscover = false;              ///< Search again when finished
