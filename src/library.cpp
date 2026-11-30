@@ -2292,6 +2292,21 @@ void Library::draw_person_header(Canvas& wnd, const double opacity)
                             start_rename();
                         } });
         right = rect.x - dp(10);
+
+        // move selection to the photo the cover face comes from
+        const ImageEntryPtr cover =
+            ImageList::self().find(People::self().cover_photo(*it));
+        if (cover) {
+            rect = draw_button(wnd, "Go to cover", { right, btn_y }, false,
+                               opacity);
+            hits.push_back({ rect, [cover] {
+                                if (AppMode* mode =
+                                        Application::self().current_mode()) {
+                                    mode->set_current(cover);
+                                }
+                            } });
+            right = rect.x - dp(10);
+        }
     }
 
     const size_t count = ImageList::self().size();

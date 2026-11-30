@@ -8,6 +8,7 @@
 #include "defaults.hpp"
 #include "font.hpp"
 #include "imagelist.hpp"
+#include "people.hpp"
 
 #include <algorithm>
 #include <ctime>
@@ -128,6 +129,13 @@ void Text::initialize()
         status_tm.show = false;
         Application::redraw();
     });
+
+    // people data is loaded in background or changed: refresh the field
+    People::self().on_update = [this] {
+        set_people();
+        update();
+        Application::redraw();
+    };
 }
 
 void Text::set_scheme(const Position pos, const Scheme& scheme)
@@ -220,6 +228,7 @@ void Text::hide()
 void Text::clear()
 {
     fields.clear();
+    people_path.clear();
 }
 
 void Text::set_status(const std::string& msg)
@@ -284,6 +293,10 @@ void Text::reset(const ImageEntryPtr& entry)
     std::wcsftime(time_buff, sizeof(time_buff), L"%Y-%m-%d %H:%M:%S", local_tm);
     set_field(FIELD_FILE_TIME, time_buff);
 
+    // people groups on the photo, data is loaded in background on first use
+    people_path = entry->is_special() ? std::filesystem::path() : entry->path;
+    set_people();
+
     // restart timer
     if (enable && overall_tm.delay) {
         overall_tm.show = true;
@@ -291,6 +304,27 @@ void Text::reset(const ImageEntryPtr& entry)
     }
 
     update();
+}
+
+void Text::set_people()
+{
+    People& people = People::self();
+    if (people_path.empty() || !People::supported()) {
+        return;
+    }
+    if (!people.is_loaded()) {
+        people.preload(); // field is set by on_update when loaded
+        return;
+    }
+    std::string groups;
+    for (const People::Person* person : people.persons_on(people_path)) {
+        if (!groups.empty()) {
+            groups += ", ";
+        }
+        groups += person->name.empty() ? std::to_string(person->photos)
+                                       : person->name;
+    }
+    set_field(FIELD_PEOPLE, groups);
 }
 
 void Text::set_field(const std::wstring& field, const std::wstring& value)

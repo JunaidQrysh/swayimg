@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "pathhash.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -68,6 +70,15 @@ public:
     /** Load saved data (once). */
     void load();
 
+    /** Load saved data in background (once), see on_update. */
+    void preload();
+
+    /**
+     * Check if saved data is loaded.
+     * @return true if loaded
+     */
+    [[nodiscard]] bool is_loaded() const { return loaded; }
+
     /**
      * Start scanning photos for faces.
      * @param roots folders to scan
@@ -111,6 +122,14 @@ public:
     list(const bool hidden = false) const;
 
     /**
+     * Get persons shown in the People view who are on the photo.
+     * @param path photo path
+     * @return persons sorted by number of photos (descending)
+     */
+    [[nodiscard]] std::vector<const Person*>
+    persons_on(const std::filesystem::path& path) const;
+
+    /**
      * Get person.
      * @param id person id
      * @return person or nullptr if not found
@@ -124,6 +143,14 @@ public:
      */
     [[nodiscard]] std::vector<std::filesystem::path>
     photos(const uint32_t id) const;
+
+    /**
+     * Get the photo the cover face of the person was taken from.
+     * @param person person
+     * @return photo path, empty if unknown
+     */
+    [[nodiscard]] std::filesystem::path
+    cover_photo(const Person& person) const;
 
     /**
      * Get path of the cover thumbnail of the person.
@@ -177,6 +204,9 @@ public:
     /** Message handler: job finished or failed. */
     std::function<void(const std::string&)> on_message;
 
+    /** Update handler: persons rebuilt (loaded, edited or regrouped). */
+    std::function<void()> on_update;
+
     /** Face (without embedding). */
     struct Face {
         uint32_t file = 0;   ///< Index of the photo in files
@@ -202,14 +232,45 @@ public:
     };
 
 private:
-    /** Load persons and assignments. */
-    void load_people();
+    /** Saved data read from disk. */
+    struct Saved {
+        std::vector<std::filesystem::path> files;     ///< Photos
+        std::unordered_map<uint32_t, Face> faces;     ///< Faces by id
+        std::unordered_map<uint32_t, Person> persons; ///< Persons by id
+        std::vector<std::pair<uint32_t, uint32_t>> rejects; ///< Face, person
+        uint32_t next_person = 1;                     ///< Next person id
+    };
+
+    /**
+     * Read saved data (any thread).
+     * @return saved data
+     */
+    static Saved read_saved();
+
+    /**
+     * Read persons and assignments.
+     * @param data saved data with faces loaded, receives persons
+     */
+    static void read_people(Saved& data);
+
+    /**
+     * Apply saved data.
+     * @param data saved data
+     */
+    void apply_saved(Saved data);
 
     /** Save persons and assignments. */
     void save_people() const;
 
     /** Rebuild faces lists, covers and photo counters of persons. */
     void update_persons();
+
+    /**
+     * Check if person is listed in the People view (hidden or not).
+     * @param person person to check
+     * @return true if listed
+     */
+    [[nodiscard]] static bool listed(const Person& person);
 
     /**
      * Mark person as edited by the user.
@@ -247,9 +308,11 @@ private:
 
 private:
     bool loaded = false;                          ///< Data loaded
+    bool preloading = false;                      ///< Background load started
     std::vector<std::filesystem::path> files;     ///< Photos
     std::unordered_map<uint32_t, Face> faces;     ///< Faces by id
     std::unordered_map<uint32_t, Person> persons; ///< Persons by id
+    PathMap<std::vector<uint32_t>> file_persons;  ///< Persons on photos
     std::vector<std::pair<uint32_t, uint32_t>>
         rejects;              ///< Faces removed from persons: face, person
     uint32_t next_person = 1; ///< Next person id

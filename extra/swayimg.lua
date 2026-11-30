@@ -389,6 +389,8 @@ swayimg.text = {}
 ---* `{frame.width}`: Current frame width in pixels
 ---* `{frame.height}`: Current frame height in pixels
 ---* `{meta.*}`: Image meta info:  EXIF, XMP, IPTC tags, free text tags etc
+---* `{people}`: People groups on the photo (name, or number of photos if
+---  not named), largest group first
 ---To print `{` character escape it with `{{`.
 ---The template string may contain a tab character to separate key/value pairs,
 ---in this case the text block will be aligned with the longest key.

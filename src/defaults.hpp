@@ -99,6 +99,7 @@ namespace viewer {
         "File time:\t{time}",
         "EXIF date:\t{meta.Exif.Photo.DateTimeOriginal}",
         "EXIF camera:\t{meta.Exif.Image.Model}",
+        "People:\t{people}",
     };
     constexpr std::array text_scheme_tr = {
         "Image:\t{list.index} of {list.total}",

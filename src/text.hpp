@@ -43,6 +43,7 @@ public:
     static constexpr const wchar_t* FIELD_FRAME_WIDTH = L"frame.width";
     static constexpr const wchar_t* FIELD_FRAME_HEIGHT = L"frame.height";
     static constexpr const char* FIELD_META = "meta";
+    static constexpr const char* FIELD_PEOPLE = "people";
 
     /** Constructor. */
     Text();
@@ -302,6 +303,9 @@ private:
      */
     void recalc();
 
+    /** Set people field for the current file (if people data is loaded). */
+    void set_people();
+
     /**
      * Draw text block of template lines on the window.
      * @param blkpos block position
@@ -330,6 +334,7 @@ private:
     argb_t shadow;     ///< Text shadow color
 
     Fields fields; ///< Data fields
+    std::filesystem::path people_path; ///< File of the people field
 
     StatusBlock status;                ///< Status message block
     std::array<KeyValBlock, 4> blocks; ///< Four text blocks at window corners

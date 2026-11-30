@@ -952,25 +952,56 @@ bool People::supported()
 
 void People::load()
 {
-    if (loaded) {
+    if (!loaded) {
+        apply_saved(read_saved());
+    }
+}
+
+void People::preload()
+{
+    if (loaded || preloading) {
         return;
     }
-    loaded = true;
+    preloading = true;
+    std::thread([] {
+        low_priority();
+        Application::self().add_event(
+            AppEvent::Callback { [data = read_saved()]() mutable {
+                People& people = People::self();
+                people.preloading = false;
+                if (!people.loaded) { // not loaded synchronously meanwhile
+                    people.apply_saved(std::move(data));
+                }
+            } });
+    }).detach();
+}
 
+People::Saved People::read_saved()
+{
+    Saved data;
     IndexFile index;
     if (index.load(false)) {
         Index lite = index.lite();
-        files = std::move(lite.files);
-        faces = std::move(lite.faces);
+        data.files = std::move(lite.files);
+        data.faces = std::move(lite.faces);
     }
-    load_people();
+    read_people(data);
+    return data;
+}
+
+void People::apply_saved(Saved data)
+{
+    loaded = true;
+    files = std::move(data.files);
+    faces = std::move(data.faces);
+    persons = std::move(data.persons);
+    rejects = std::move(data.rejects);
+    next_person = data.next_person;
     update_persons();
 }
 
-void People::load_people()
+void People::read_people(Saved& data)
 {
-    persons.clear();
-    rejects.clear();
     std::ifstream file(data_dir() / "people");
     std::string line;
     while (std::getline(file, line)) {
@@ -980,7 +1011,7 @@ void People::load_people()
         std::istringstream ss(line.substr(2));
         switch (line[0]) {
             case 'N': // next person id
-                ss >> next_person;
+                ss >> data.next_person;
                 break;
             case 'P': { // person: id, flags, name
                 Person person;
@@ -993,16 +1024,16 @@ void People::load_people()
                     person.name.erase(0, 1);
                 }
                 if (person.id) {
-                    next_person = std::max(next_person, person.id + 1);
-                    persons.insert_or_assign(person.id, person);
+                    data.next_person = std::max(data.next_person, person.id + 1);
+                    data.persons.insert_or_assign(person.id, person);
                 }
                 break;
             }
             case 'F': { // face assignment: face, person
                 uint32_t face = 0, person = 0;
                 ss >> face >> person;
-                const auto it = faces.find(face);
-                if (it != faces.end() && persons.contains(person)) {
+                const auto it = data.faces.find(face);
+                if (it != data.faces.end() && data.persons.contains(person)) {
                     it->second.person = person;
                 }
                 break;
@@ -1010,16 +1041,16 @@ void People::load_people()
             case 'R': { // face rejected by person
                 uint32_t face = 0, person = 0;
                 ss >> face >> person;
-                if (faces.contains(face)) {
-                    rejects.emplace_back(face, person);
+                if (data.faces.contains(face)) {
+                    data.rejects.emplace_back(face, person);
                 }
                 break;
             }
             case 'C': { // cover: person, face
                 uint32_t person = 0, face = 0;
                 ss >> person >> face;
-                const auto it = persons.find(person);
-                if (it != persons.end()) {
+                const auto it = data.persons.find(person);
+                if (it != data.persons.end()) {
                     it->second.cover = face;
                 }
                 break;
@@ -1096,6 +1127,7 @@ void People::update_persons()
         person.faces.clear();
         person.photos = 0;
     }
+    file_persons.clear();
     for (const auto& [id, face] : faces) {
         if (!face.person) {
             continue;
@@ -1103,6 +1135,12 @@ void People::update_persons()
         const auto it = persons.find(face.person);
         if (it != persons.end()) {
             it->second.faces.push_back(id);
+            if (face.file < files.size()) {
+                auto& on_file = file_persons[files[face.file]];
+                if (std::ranges::find(on_file, face.person) == on_file.end()) {
+                    on_file.push_back(face.person);
+                }
+            }
         }
     }
     for (auto it = persons.begin(); it != persons.end();) {
@@ -1130,25 +1168,54 @@ void People::update_persons()
         }
         ++it;
     }
+
+    if (on_update) {
+        on_update();
+    }
 }
 
 std::vector<const People::Person*> People::list(const bool hidden) const
 {
     std::vector<const Person*> result;
     for (const auto& [id, person] : persons) {
-        if (person.hidden != hidden || !person.cover) {
-            continue;
+        if (person.hidden == hidden && listed(person)) {
+            result.push_back(&person);
         }
-        if (person.name.empty() && !person.pinned &&
-            person.faces.size() < MIN_FACES) {
-            continue;
-        }
-        result.push_back(&person);
     }
     std::ranges::sort(result, [](const Person* a, const Person* b) {
         if (a->name.empty() != b->name.empty()) {
             return !a->name.empty(); // named first
         }
+        if (a->photos != b->photos) {
+            return a->photos > b->photos;
+        }
+        return a->id < b->id;
+    });
+    return result;
+}
+
+bool People::listed(const Person& person)
+{
+    return person.cover &&
+        (!person.name.empty() || person.pinned ||
+         person.faces.size() >= MIN_FACES);
+}
+
+std::vector<const People::Person*>
+People::persons_on(const std::filesystem::path& path) const
+{
+    std::vector<const Person*> result;
+    const auto it = file_persons.find(path);
+    if (it == file_persons.end()) {
+        return result;
+    }
+    for (const uint32_t id : it->second) {
+        const Person* person = find(id);
+        if (person && !person->hidden && listed(*person)) {
+            result.push_back(person);
+        }
+    }
+    std::ranges::sort(result, [](const Person* a, const Person* b) {
         if (a->photos != b->photos) {
             return a->photos > b->photos;
         }
@@ -1178,6 +1245,15 @@ std::vector<std::filesystem::path> People::photos(const uint32_t id) const
         }
     }
     return result;
+}
+
+std::filesystem::path People::cover_photo(const Person& person) const
+{
+    const auto it = faces.find(person.cover);
+    if (it == faces.end() || it->second.file >= files.size()) {
+        return {};
+    }
+    return files[it->second.file];
 }
 
 std::filesystem::path People::cover_path(const Person& person)
