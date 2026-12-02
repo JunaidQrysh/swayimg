@@ -695,6 +695,13 @@ swayimg.slideshow = {}
 ---Write-only field.
 ---@field pstore_path string
 ---
+---External thumbnailer for images without a freedesktop thumbnail.
+---Executed as `<thumbnailer> -j 1 -s x-large <file>`, it must save the
+---thumbnail to the freedesktop cache. Empty string disables it.
+---Default is `~/.local/bin/thumbnailer`.
+---Write-only field.
+---@field thumbnailer string
+---
 ---Preload invisible thumbnails.
 ---Since 5.5.
 ---Write-only field.

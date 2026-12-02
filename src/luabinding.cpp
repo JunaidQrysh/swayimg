@@ -1260,6 +1260,7 @@ void LuaGalleryApi::bind()
     add_property_wo("scroll_speed", &LuaGalleryApi::set_scroll_speed);
     add_property_wo("pstore", &LuaGalleryApi::set_pstore);
     add_property_wo("pstore_path", &LuaGalleryApi::set_pstore_path);
+    add_property_wo("thumbnailer", &LuaGalleryApi::set_thumbnailer);
     add_property_wo("preload", &LuaGalleryApi::set_preload);
     add_property_wo("cache", &LuaGalleryApi::set_cache);
     add_property("embedded_thumb", &LuaGalleryApi::get_embedded_thumb,
@@ -1343,6 +1344,19 @@ void LuaGalleryApi::set_pstore(const bool value)
 void LuaGalleryApi::set_pstore_path(const std::string& value)
 {
     static_cast<Gallery*>(mode)->set_pstore_path(value);
+}
+
+void LuaGalleryApi::set_thumbnailer(const std::string& value)
+{
+    std::filesystem::path path = value;
+    if (value == "~" || value.starts_with("~/")) {
+        const char* home = std::getenv("HOME");
+        if (home) {
+            path = std::filesystem::path(home) /
+                value.substr(value.size() > 1 ? 2 : 1);
+        }
+    }
+    static_cast<Gallery*>(mode)->set_thumbnailer(path);
 }
 
 void LuaGalleryApi::set_preload(const bool value)

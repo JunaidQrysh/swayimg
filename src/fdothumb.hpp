@@ -22,4 +22,16 @@ namespace FdoThumb {
  */
 Pixmap load(const std::filesystem::path& path, Size* orig = nullptr);
 
+/**
+ * Generate x-large thumbnail for the file with an external thumbnailer.
+ * The thumbnailer is executed as `<thumbnailer> -j 1 -s x-large <path>`
+ * and must save the thumbnail to the freedesktop cache.
+ * Blocks until the thumbnailer exits, use from a background thread.
+ * @param thumbnailer path to the thumbnailer executable
+ * @param path path to the origin image file
+ * @return true if the thumbnailer succeeded
+ */
+bool generate(const std::filesystem::path& thumbnailer,
+              const std::filesystem::path& path);
+
 } // namespace FdoThumb

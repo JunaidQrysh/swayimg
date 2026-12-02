@@ -102,6 +102,7 @@ Gallery::Gallery()
     , tpool(thumb_load_threads())
     , pstore_enable(Defaults::gallery::pstore_enable)
     , pstore_path(Defaults::gallery::pstore_path())
+    , thumbnailer(Defaults::gallery::thumbnailer())
     , preload(Defaults::gallery::preload)
     , cache_size(Defaults::gallery::cache_size)
 {
@@ -270,6 +271,11 @@ void Gallery::enable_pstore(const bool enable)
 void Gallery::set_pstore_path(const std::filesystem::path& path)
 {
     pstore_path = path;
+}
+
+void Gallery::set_thumbnailer(const std::filesystem::path& path)
+{
+    thumbnailer = path;
 }
 
 void Gallery::set_margins(const size_t top, const size_t bottom)
@@ -1066,7 +1072,10 @@ void Gallery::load_thumbnail(const ImageEntryPtr& entry)
 
     // try freedesktop thumbnail cache (x-large: up to 1024px)
     if (!entry->is_special() && thumb_size <= 1024) {
-        const Pixmap fdo = FdoThumb::load(entry->path);
+        Pixmap fdo = FdoThumb::load(entry->path);
+        if (!fdo && FdoThumb::generate(thumbnailer, entry->path)) {
+            fdo = FdoThumb::load(entry->path);
+        }
         if (fdo) {
             pm = ImageFormat::make_thumb(fdo, thumb_size,
                                          aspect == Aspect::Fill);

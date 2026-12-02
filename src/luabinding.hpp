@@ -248,6 +248,7 @@ private:
     void set_scroll_speed(const double value);
     void set_pstore(const bool value);
     void set_pstore_path(const std::string& value);
+    void set_thumbnailer(const std::string& value);
     void set_preload(const bool value);
     void set_cache(const size_t value);
     bool get_embedded_thumb();

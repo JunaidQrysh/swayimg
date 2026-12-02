@@ -155,6 +155,12 @@ public:
      */
     void set_pstore_path(const std::filesystem::path& path);
 
+    /**
+     * Set external thumbnailer used for images without cached thumbnail.
+     * @param path path to the thumbnailer executable, empty to disable
+     */
+    void set_thumbnailer(const std::filesystem::path& path);
+
     // app mode interface implementation
     void initialize() override;
     void activate(const ImageEntryPtr& entry, const Size& wnd) override;
@@ -373,6 +379,7 @@ private:
 
     bool pstore_enable; ///< Use persistent storage for thumbnails
     std::filesystem::path pstore_path; ///< Persistent storage path
+    std::filesystem::path thumbnailer; ///< External thumbnailer
 
     std::unordered_map<ImageEntryPtr, Pixmap> thumbs; ///< Loaded thumbnails
     std::set<ImageEntryPtr> crld_thumbs; ///< Currently loading thumbnails

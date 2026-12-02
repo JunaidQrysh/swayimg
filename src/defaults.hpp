@@ -153,5 +153,11 @@ namespace gallery {
      * @return default path to persistent storage
      */
     std::filesystem::path pstore_path();
+
+    /**
+     * Get default path to the external thumbnailer.
+     * @return path to ~/.local/bin/thumbnailer
+     */
+    std::filesystem::path thumbnailer();
 }
 } // namespace Defaults

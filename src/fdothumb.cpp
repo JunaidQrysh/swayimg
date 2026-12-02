@@ -6,15 +6,22 @@
 
 #include "formatfactory.hpp"
 
+#include <fcntl.h>
+#include <spawn.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <list>
 #include <mutex>
 #include <string>
+
+extern char** environ;
 
 namespace {
 
@@ -296,6 +303,49 @@ Pixmap load(const std::filesystem::path& path, Size* orig)
         *orig = size;
     }
     return thumb;
+}
+
+bool generate(const std::filesystem::path& thumbnailer,
+              const std::filesystem::path& path)
+{
+    if (thumbnailer.empty() || access(thumbnailer.c_str(), X_OK) != 0) {
+        return false;
+    }
+
+    // single worker: the gallery already loads thumbnails in parallel
+    std::string exe = thumbnailer.string();
+    std::string jobs_opt = "-j";
+    std::string jobs = "1";
+    std::string size_opt = "-s";
+    std::string size = "x-large";
+    std::string file = path.string();
+    char* argv[] = { exe.data(),  jobs_opt.data(), jobs.data(), size_opt.data(),
+                     size.data(), file.data(),     nullptr };
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
+                                     O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null",
+                                     O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
+                                     O_WRONLY, 0);
+
+    pid_t pid = -1;
+    const int rc =
+        posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc != 0) {
+        return false;
+    }
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) == -1) {
+        if (errno != EINTR) {
+            return false;
+        }
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 } // namespace FdoThumb

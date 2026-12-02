@@ -480,6 +480,15 @@ void Defaults::gallery::bind_inputs(Gallery* mode)
     };
 }
 
+std::filesystem::path Defaults::gallery::thumbnailer()
+{
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) {
+        return {};
+    }
+    return std::filesystem::path(home) / ".local" / "bin" / "thumbnailer";
+}
+
 std::filesystem::path Defaults::gallery::pstore_path()
 {
     static constexpr std::array env_paths =
