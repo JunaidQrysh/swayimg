@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -309,6 +310,21 @@ bool generate(const std::filesystem::path& thumbnailer,
               const std::filesystem::path& path)
 {
     if (thumbnailer.empty() || access(thumbnailer.c_str(), X_OK) != 0) {
+        return false;
+    }
+
+    // Files in the cache directory are thumbnails themselves (freedesktop
+    // thumbnails, people covers, etc.): the thumbnailer skips them as too
+    // small, but its start alone delays loading of each such file.
+    std::error_code ec;
+    const std::filesystem::path cache = cache_dir().parent_path();
+    const std::filesystem::path abs =
+        std::filesystem::absolute(path, ec).lexically_normal();
+    if (ec || cache.empty()) {
+        return false;
+    }
+    const auto [cache_end, abs_end] = std::ranges::mismatch(cache, abs);
+    if (cache_end == cache.end()) {
         return false;
     }
 
